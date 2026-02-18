@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <title>QRスキャナ（Surface用・自動コピー）</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <!-- ZXing ブラウザ版ライブラリ（HTTPSのCDN） -->
-  https://unpkg.com/@zxing/browser@latest</script>
+  <!-- ★ 必須：ZXing ブラウザ版ライブラリ（UMD） -->
+  <script src="https://unpkg.com/@zxing/browser@latest"></script>
   <style>
     :root { color-scheme: light dark; }
     body { font-family: system-ui, sans-serif; margin: 16px; }
@@ -13,6 +13,7 @@
     #msg { margin-top: 12px; font-weight: 600; }
     .ok { color: #0a8; } .warn { color: #c60; } .err { color: #c00; }
     #tips { margin-top: 8px; font-size: .9em; opacity: .85; }
+    #devices { margin: 8px 0; }
   </style>
 </head>
 <body>
@@ -20,31 +21,67 @@
   <video id="video" muted playsinline></video>
   <div id="msg" class="warn">初回は「カメラ」と「クリップボード」の許可を求められます。</div>
   <div id="tips">読み取ったら自動でコピーします。Excelに戻って［OK］を押すだけ。</div>
+  <div id="devices" style="display:none">
+    <label for="cam">カメラ選択：</label>
+    <select id="cam"></select>
+  </div>
 
   <script>
     (async () => {
       const msg = (t, cls) => { const m = document.getElementById('msg'); m.textContent = t; m.className = cls || ''; };
 
-      // 1) カメラ起動（HTTPS必須）
-      let stream;
+      // 0) HTTPS必須チェック（localhostはOK）
+      if (location.protocol !== 'https:' && location.hostname !== 'localhost') {
+        msg("このページはHTTPSで開いてください（カメラAPIはHTTPS/localhostのみ動作）。", "err");
+        return;
+      }
+
+      // 1) まずはメディア権限の事前確認（出ない環境もあるのでtry-catchで続行）
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } }, audio: false
-        });
+        await navigator.mediaDevices.getUserMedia({ video: true });
       } catch (e) {
-        msg("カメラにアクセスできません: " + e, "err");
+        msg("カメラの許可が必要です。アドレスバー左の鍵アイコンから「カメラ：許可」にしてください。", "err");
         return;
       }
 
       const video = document.getElementById('video');
-      video.srcObject = stream;
-      await video.play();
-
-      // 2) ZXingで連続デコード → 見つかったらクリップボードに自動コピー
       const codeReader = new ZXingBrowser.BrowserQRCodeReader();
-      const controls = await codeReader.decodeFromVideoDevice(
-        null, video,
-        async (result, err, controls) => {
+
+      // 利用可能カメラの列挙（背面/外付けカメラがある場合の切替用）
+      try {
+        const devices = await ZXingBrowser.BrowserCodeReader.listVideoInputDevices();
+        if (devices && devices.length > 1) {
+          const sel = document.getElementById('cam');
+          const wrap = document.getElementById('devices');
+          devices.forEach(d => {
+            const opt = document.createElement('option');
+            opt.value = d.deviceId;
+            opt.textContent = d.label || `camera-${sel.length+1}`;
+            sel.appendChild(opt);
+          });
+          wrap.style.display = 'block';
+          sel.onchange = () => startScan(sel.value);
+          await startScan(devices[0].deviceId);
+        } else {
+          await startScan(null); // 既定のカメラ
+        }
+      } catch (e) {
+        msg("カメラデバイスの列挙に失敗しました: " + e, "err");
+        return;
+      }
+
+      async function startScan(deviceId) {
+        msg("カメラ起動中…", "warn");
+        // 既存のストリーム/スキャンを止める（切替時）
+        try { codeReader.reset(); } catch(e) {}
+        try {
+          if (video.srcObject) {
+            video.srcObject.getTracks().forEach(t => t.stop());
+            video.srcObject = null;
+          }
+        } catch(e){}
+
+        await codeReader.decodeFromVideoDevice(deviceId, video, async (result, err, controls) => {
           if (result) {
             const text = result.getText();
             try {
@@ -54,13 +91,15 @@
               msg("読み取り完了。ただしクリップボード書き込みに失敗。画面の文字を手動コピーしてください。" + e, "warn");
             }
             // 停止
-            controls.stop();
-            stream.getTracks().forEach(t => t.stop());
+            controls?.stop?.();
+            try { video.srcObject?.getTracks().forEach(t => t.stop()); } catch(e){}
           } else if (err && !(err instanceof ZXingBrowser.NotFoundException)) {
+            // カメラ利用中の他アプリ/権限不足などの例外はここに出ます（F12→Consoleでも見えます）
             console.error(err);
           }
-        }
-      );
+        });
+        msg("カメラが起動しました。QRをかざしてください。", "ok");
+      }
     })();
   </script>
 </body>
