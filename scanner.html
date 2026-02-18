@@ -2,9 +2,9 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <title>QRスキャナ（Surface用・自動コピー）</title>
+  <title>QRスキャナ（Surface用・自動コピー＋保険）</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <!-- ★ 必須：ZXing ブラウザ版ライブラリ（UMD） -->
+  <!-- ZXing ブラウザ版ライブラリ（UMD） -->
   <script src="https://unpkg.com/@zxing/browser@latest"></script>
   <style>
     :root { color-scheme: light dark; }
@@ -13,67 +13,82 @@
     #msg { margin-top: 12px; font-weight: 600; }
     .ok { color: #0a8; } .warn { color: #c60; } .err { color: #c00; }
     #tips { margin-top: 8px; font-size: .9em; opacity: .85; }
-    #devices { margin: 8px 0; }
+    #result { margin-top: 10px; padding: 8px; border: 1px solid #ccc; border-radius: 6px; font-family: ui-monospace,Consolas,monospace; }
+    #actions { margin-top: 8px; display: none; }
+    button { padding: 8px 12px; margin-right: 8px; }
+    #devices { margin: 8px 0; display: none; }
   </style>
 </head>
 <body>
   <h2>QRをかざしてください</h2>
   <video id="video" muted playsinline></video>
   <div id="msg" class="warn">初回は「カメラ」と「クリップボード」の許可を求められます。</div>
-  <div id="tips">読み取ったら自動でコピーします。Excelに戻って［OK］を押すだけ。</div>
-  <div id="devices" style="display:none">
+  <div id="tips">読み取れたら自動コピーを試みます。失敗時は［手動でコピー］を押してください。</div>
+
+  <div id="devices">
     <label for="cam">カメラ選択：</label>
     <select id="cam"></select>
+  </div>
+
+  <div id="result" style="display:none"></div>
+  <div id="actions">
+    <button id="copyBtn">手動でコピー</button>
+    <button id="stopBtn">カメラ停止</button>
   </div>
 
   <script>
     (async () => {
       const msg = (t, cls) => { const m = document.getElementById('msg'); m.textContent = t; m.className = cls || ''; };
+      const resultBox = document.getElementById('result');
+      const actions = document.getElementById('actions');
+      const copyBtn = document.getElementById('copyBtn');
+      const stopBtn = document.getElementById('stopBtn');
+      const video = document.getElementById('video');
 
-      // 0) HTTPS必須チェック（localhostはOK）
+      // HTTPS/localhost チェック
       if (location.protocol !== 'https:' && location.hostname !== 'localhost') {
-        msg("このページはHTTPSで開いてください（カメラAPIはHTTPS/localhostのみ動作）。", "err");
+        msg("HTTPSで開いてください（カメラAPIはHTTPS/localhostのみ動作）", "err");
         return;
       }
 
-      // 1) まずはメディア権限の事前確認（出ない環境もあるのでtry-catchで続行）
+      // カメラ権限チェック
       try {
         await navigator.mediaDevices.getUserMedia({ video: true });
       } catch (e) {
-        msg("カメラの許可が必要です。アドレスバー左の鍵アイコンから「カメラ：許可」にしてください。", "err");
+        msg("カメラの許可が必要です。アドレスバーの鍵→『カメラ：許可』にしてください。", "err");
         return;
       }
 
-      const video = document.getElementById('video');
       const codeReader = new ZXingBrowser.BrowserQRCodeReader();
 
-      // 利用可能カメラの列挙（背面/外付けカメラがある場合の切替用）
+      // カメラ列挙
       try {
         const devices = await ZXingBrowser.BrowserCodeReader.listVideoInputDevices();
         if (devices && devices.length > 1) {
           const sel = document.getElementById('cam');
           const wrap = document.getElementById('devices');
-          devices.forEach(d => {
+          devices.forEach((d,i) => {
             const opt = document.createElement('option');
             opt.value = d.deviceId;
-            opt.textContent = d.label || `camera-${sel.length+1}`;
+            opt.textContent = d.label || `camera-${i+1}`;
             sel.appendChild(opt);
           });
           wrap.style.display = 'block';
           sel.onchange = () => startScan(sel.value);
           await startScan(devices[0].deviceId);
         } else {
-          await startScan(null); // 既定のカメラ
+          await startScan(null);
         }
       } catch (e) {
-        msg("カメラデバイスの列挙に失敗しました: " + e, "err");
+        console.error(e);
+        msg("カメラ列挙に失敗しました。別アプリがカメラ使用中の可能性があります。", "err");
         return;
       }
 
       async function startScan(deviceId) {
         msg("カメラ起動中…", "warn");
-        // 既存のストリーム/スキャンを止める（切替時）
-        try { codeReader.reset(); } catch(e) {}
+        // 既存セッション停止
+        try { codeReader.reset(); } catch(e){}
         try {
           if (video.srcObject) {
             video.srcObject.getTracks().forEach(t => t.stop());
@@ -84,22 +99,47 @@
         await codeReader.decodeFromVideoDevice(deviceId, video, async (result, err, controls) => {
           if (result) {
             const text = result.getText();
+
+            // 画面に表示＆ボタン有効化
+            resultBox.style.display = 'block';
+            actions.style.display = 'block';
+            resultBox.textContent = text;
+
+            // 自動コピー（失敗したら手動に誘導）
             try {
               await navigator.clipboard.writeText(text);
               msg("読み取り完了。クリップボードにコピーしました。Excelに戻って［OK］を押してください。", "ok");
             } catch (e) {
-              msg("読み取り完了。ただしクリップボード書き込みに失敗。画面の文字を手動コピーしてください。" + e, "warn");
+              msg("読み取り完了。ただしクリップボード書込みに失敗したため、［手動でコピー］を押してください。", "warn");
             }
+
             // 停止
             controls?.stop?.();
             try { video.srcObject?.getTracks().forEach(t => t.stop()); } catch(e){}
           } else if (err && !(err instanceof ZXingBrowser.NotFoundException)) {
-            // カメラ利用中の他アプリ/権限不足などの例外はここに出ます（F12→Consoleでも見えます）
             console.error(err);
           }
         });
+
         msg("カメラが起動しました。QRをかざしてください。", "ok");
       }
+
+      // 手動コピーの保険
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(resultBox.textContent || "");
+          msg("手動コピーに成功。Excelに戻って［OK］を押してください。", "ok");
+        } catch (e) {
+          msg("手動コピーに失敗。テキストを手で選択して Ctrl+C を押してください。", "err");
+        }
+      };
+
+      // 手動停止
+      stopBtn.onclick = () => {
+        try { video.srcObject?.getTracks().forEach(t => t.stop()); } catch(e){}
+        try { codeReader.reset(); } catch(e){}
+        msg("カメラを停止しました。", "warn");
+      };
     })();
   </script>
 </body>
