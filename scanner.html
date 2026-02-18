@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>QRスキャナ（Surface用・自動コピー）</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- ZXing ブラウザ版ライブラリ（HTTPSのCDN） -->
+  https://unpkg.com/@zxing/browser@latest</script>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, sans-serif; margin: 16px; }
+    #video { width: 100%; max-width: 520px; aspect-ratio: 4/3; background: #000; border-radius: 8px; }
+    #msg { margin-top: 12px; font-weight: 600; }
+    .ok { color: #0a8; } .warn { color: #c60; } .err { color: #c00; }
+    #tips { margin-top: 8px; font-size: .9em; opacity: .85; }
+  </style>
+</head>
+<body>
+  <h2>QRをかざしてください</h2>
+  <video id="video" muted playsinline></video>
+  <div id="msg" class="warn">初回は「カメラ」と「クリップボード」の許可を求められます。</div>
+  <div id="tips">読み取ったら自動でコピーします。Excelに戻って［OK］を押すだけ。</div>
+
+  <script>
+    (async () => {
+      const msg = (t, cls) => { const m = document.getElementById('msg'); m.textContent = t; m.className = cls || ''; };
+
+      // 1) カメラ起動（HTTPS必須）
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } }, audio: false
+        });
+      } catch (e) {
+        msg("カメラにアクセスできません: " + e, "err");
+        return;
+      }
+
+      const video = document.getElementById('video');
+      video.srcObject = stream;
+      await video.play();
+
+      // 2) ZXingで連続デコード → 見つかったらクリップボードに自動コピー
+      const codeReader = new ZXingBrowser.BrowserQRCodeReader();
+      const controls = await codeReader.decodeFromVideoDevice(
+        null, video,
+        async (result, err, controls) => {
+          if (result) {
+            const text = result.getText();
+            try {
+              await navigator.clipboard.writeText(text);
+              msg("読み取り完了。クリップボードにコピーしました。Excelに戻って［OK］を押してください。", "ok");
+            } catch (e) {
+              msg("読み取り完了。ただしクリップボード書き込みに失敗。画面の文字を手動コピーしてください。" + e, "warn");
+            }
+            // 停止
+            controls.stop();
+            stream.getTracks().forEach(t => t.stop());
+          } else if (err && !(err instanceof ZXingBrowser.NotFoundException)) {
+            console.error(err);
+          }
+        }
+      );
+    })();
+  </script>
+</body>
+</html>
